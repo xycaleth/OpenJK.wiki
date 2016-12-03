@@ -74,28 +74,52 @@ RE_EndScene
 ```
 
 ## Back end
-The backend executes commands only from the command queue. This command queue is filled by the front end, and can be any one of the following commands:
+The backend executes commands only from the command queue. This command queue is filled by the front end, and can be any one of the following commands. Each command is handled by a separate function in `tr_backend.cpp`.
                  
-| Render command name | Description |
-| --- | --- |
-| `RC_END_OF_LIST` | Marks the end of the command queue |
-| `RC_SET_COLOR` | Sets the active color |
-| `RC_STRETCH_PIC` | Draws a textured quad |
-| `RC_ROTATE_PIC` | Draws a rotated textured quad, with its center of rotation at the corner |
-| `RC_ROTATE_PIC2` | Draws a rotated textured quad, with its center of rotation at the origin |
-| `RC_DRAW_SURFS` | Draws surfaces |
-| `RC_DRAW_BUFFER` | Sets the active draw buffer |
-| `RC_SWAP_BUFFERS` | Presents the back buffer to the screen |
-| `RC_SCREENSHOT` | Takes a screenshot |
-| `RC_VIDEOFRAME` | Records a video frame |
-| `RC_COLORMASK` | Sets the active color mask |
-| `RC_CLEARDEPTH` | Clears the depth buffer |
-| `RC_CAPSHADOWMAP` | Captures the depth buffer for shadow mapping |
-| `RC_POSTPROCESS` | Perform post processing |
-| `RC_BEGIN_TIMED_BLOCK` | Begin timed block |
-| `RC_END_TIMED_BLOCK` | End timed block |
+| Render command name | Handler function | Description |
+| --- | --- | --- |
+| `RC_END_OF_LIST` | Handled inline - calls `RB_EndSurface` if necessary | Marks the end of the command queue |
+| `RC_SET_COLOR` | `RB_SetColor` | Sets the active color |
+| `RC_STRETCH_PIC` | `RB_StretchPic` | Draws a textured quad |
+| `RC_ROTATE_PIC` | `RB_RotatePic` | Draws a rotated textured quad, with its center of rotation at the corner |
+| `RC_ROTATE_PIC2` | `RB_RotatePic2` | Draws a rotated textured quad, with its center of rotation at the origin |
+| `RC_DRAW_SURFS` | `RB_DrawSurfs` | Draws surfaces |
+| `RC_DRAW_BUFFER` | `RB_DrawBuffer` | Sets the active draw buffer |
+| `RC_SWAP_BUFFERS` | `RB_SwapBuffers` | Presents the back buffer to the screen |
+| `RC_SCREENSHOT` | `RB_TakeScreenshotCmd` | Takes a screenshot |
+| `RC_VIDEOFRAME` | `RB_TakeVideoFrameCmd` | Records a video frame |
+| `RC_COLORMASK` | `RB_ColorMask` | Sets the active color mask |
+| `RC_CLEARDEPTH` | `RB_ClearDepth` | Clears the depth buffer |
+| `RC_CAPSHADOWMAP` | `RB_CaptureShadowMap` | Captures the depth buffer for shadow mapping |
+| `RC_POSTPROCESS` | `RB_PostProcess` | Perform post processing |
+| `RC_BEGIN_TIMED_BLOCK` | `RB_BeginTimedBlock` | Begin timed block |
+| `RC_END_TIMED_BLOCK` | `RB_BeginTimedBlock` | End timed block |
 
-The backend is kicked off (starts processing the command queue) in two circumstances:
+The backend starts processing the command queue in two circumstances:
 
 1. The game engine wishes to render the next frame. `RE_BeginFrame` is called, which will call `R_IsuePendingRenderCommands`.
 2. The renderer needs to flush the command queue. This can happen just before a GPU resource is changed or uploaded (e.g. a texture, or memory buffer), so that the synchronization is made explicit (not 100% true, but we'll stick with this), or if the command queue is full. `R_IssuePendingRenderCommands` is called directly.
+
+## Rendering surfaces
+To draw anything, the following generally has to happen:
+
+1. Call `RB_BeginSurface` to start a new surface, and reset the `tess` object.
+2. Set render matrices either by calling `RB_SetGL2D` for orthographic rendering, or setting up the matrices manually.
+3. Upload any data to the GPU if necessary. This includes vertex, index and uniform data.
+4. Call `RB_EndSurface` to finalise the surface, which causes it to be drawn or added to the current render pass.
+
+This is a very simplified view - where these steps are changed are described below for 2D and 3D objects.
+
+### Rendering 2D surfaces
+2D objects are drawn using `RB_StretchPic`, `RB_RotatePic` and `RB_RotatePic2`. In order to prevent tiny batch sizes, `RB_BeginSurface` and `RB_EndSurface` are called only when adjacent objects cannot be drawn in the same batch. For example, surface A is using shader 1, surface B is using shader 1, and surface C is using shader 2. The call sequence would be:
+
+1. Call `RB_BeginSurface` for surface A, using shader 1
+2. Add surface A vertex and index data to `tess`.
+3. Add surface B vertex and index data to `tess`.
+4. Call `RB_EndSurface` for surfaces A and B, using shader 1
+5. Call `RB_BeginSurface` for surface C, using shader 2
+6. Add surface C vertex and index data to `tess`.
+7. Call `RB_EndSurface` for surface C using shader 2.
+
+### Rendering 3D surfaces
+For 3D objects, which are drawn through `RB_DrawSurfs`, it gets a lot more complicated.
