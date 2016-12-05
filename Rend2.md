@@ -63,7 +63,7 @@ R_RenderView
             for each entity
                 R_AddEntitySurface
     R_SortAndSubmitDrawSurfs
-        R_RadixSort // sort surfaces
+        R_RadixSort // sort surfaces to reduce draws later on
         for each mirror
             R_MirrorViewBySurface
                 R_RenderView
@@ -110,8 +110,9 @@ To draw anything, the following generally has to happen:
 
 This is a very simplified view - where these steps are changed are described below for 2D and 3D objects.
 
-### Rendering 2D surfaces
-2D objects are drawn using `RB_StretchPic`, `RB_RotatePic` and `RB_RotatePic2`. In order to prevent tiny batch sizes, `RB_BeginSurface` and `RB_EndSurface` are called only when adjacent objects cannot be drawn in the same batch. For example, surface A is using shader 1, surface B is using shader 1, and surface C is using shader 2. The call sequence would be:
+Originally, in the vanilla renderer, in order to reduce the number of draw calls the surface is left "open" until the state for the surface changes (e.g. if the Q3 shader has changed). When the surface state does change, `RB_EndSurface` is called, and `RB_BeginSurface` is called to start the new surface.
+
+For example, surface A is using shader 1, surface B is using shader 1, and surface C is using shader 2. The call sequence would be:
 
 1. Call `RB_BeginSurface` for surface A, using shader 1
 2. Add surface A vertex and index data to `tess`.
@@ -121,5 +122,62 @@ This is a very simplified view - where these steps are changed are described bel
 6. Add surface C vertex and index data to `tess`.
 7. Call `RB_EndSurface` for surface C using shader 2.
 
+Although there are three surfaces, only two draws were issued. This works well for dynamic vertex data, which is re-uploaded every frame, as was the case in the vanilla renderer, and also in rend2 for 2D objects.
+
+### Rendering 2D surfaces
+2D objects are drawn using `RB_StretchPic`, `RB_RotatePic` and `RB_RotatePic2`.
+
 ### Rendering 3D surfaces
-For 3D objects, which are drawn through `RB_DrawSurfs`, it gets a lot more complicated.
+For 3D objects, which are drawn through `RB_DrawSurfs`, it gets a bit more difficult. The majority of model surfaces are loaded into GPU buffers when the model itself is loaded. This means that for each surface we must issue a single draw, regardless of whether the previous surface used the same vertex data.
+
+*Note: a potential optimisation here is to issue an instanced draw for consecutive models which are the same.*
+
+#### Rough stack trace of `RB_DrawSurfs`
+```
+RB_BeginDrawingView
+    if no target FBO
+        FBO_Bind  // binds 'default' FBO
+    else
+        FBO_Bind  // bind target FBO
+        if rendering to cube map face
+            Update FBO color attachment to use correct cube map face texture
+
+    Setup viewport and scissor
+    Clear colour and depth if necessary
+
+if rendering world models and (rendering depth prepass or shadow maps)
+    Disable color writes
+    Set flag indicating depth-only render
+    RB_RenderDrawSurfList
+    Clear flag indicating depth-only render
+    Enable color writes
+
+    if using MSAA
+        FBO_FastBlit  // resolve depth buffer
+
+    if SSAO enabled
+        FBO_BlitFromTexture  // copy depth buffer into separate texture
+
+    if sun shadows enabled
+        FBO_Bind  // bind fbo storing shadow term
+        Setup uniforms for rendering shadows
+        RB_InstantQuad2  // draw fullscreen quad with shader to render shadows
+
+    if SSAO enabled
+        FBO_Bind  // bind quarter-res fbo for SSAO
+        Copy depth buffer to quarter-res FBO
+        Downscale and Gaussian blur
+        
+    FBO_Bind  // reset FBO binding
+
+if not rendering shadows
+    RB_RenderDrawSurfList
+    if draw sun
+        RB_DrawSun
+
+    if draw sun rays
+        Draw sun rays
+
+if rendering to cube map face
+    Generate mip maps for cube map face
+```
